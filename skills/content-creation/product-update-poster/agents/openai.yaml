@@ -1,0 +1,4 @@
+interface:
+  display_name: "Product Update Poster"
+  short_description: "Plan clear visual posters for product and release updates"
+  default_prompt: "Use $product-update-poster to turn these updates into a clear poster brief."
