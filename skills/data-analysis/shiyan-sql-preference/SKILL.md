@@ -358,3 +358,4 @@ WHERE a.partition_date = DATE '${RUN_DATE}' - INTERVAL '1' DAY;
 - [BLOCK 注释格式规范](references/block-comment-format.md)
 - [计数字段命名规范](references/count-field-naming.md)
 - [分区写入幂等模式规范](references/partition-write-idempotency.md)
+- [时间过滤列分区键规范](references/time-filter-partition-key.md)
