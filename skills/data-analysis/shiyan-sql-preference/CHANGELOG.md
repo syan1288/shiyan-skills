@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 — 2026-12-07
+
+- Added guidance to prefer frequently filtered date columns such as `grass_date` and `dt` as partition keys when creating tables.
+
 ## 0.2.0 — 2026-11-15
 
 - Generalized organization-specific table, field, partition, and scheduler examples for public distribution.
