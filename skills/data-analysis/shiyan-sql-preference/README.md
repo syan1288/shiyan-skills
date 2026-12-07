@@ -1,10 +1,10 @@
 # Shiyan SQL Preference
 
-为 Presto SQL 和 Spark SQL 编写与审查提供五条规范：建表头注释、变更记录、BLOCK 分层注释、计数字段命名、分区写入顺序。
+为 Presto SQL 和 Spark SQL 编写与审查提供六条规范：建表头注释、变更记录、BLOCK 分层注释、计数字段命名、分区写入顺序，以及优先将常用时间过滤列设为分区键。
 
 ## 文件与安装
 
-`SKILL.md` 是入口，`references/` 包含五份详细规范，`agents/openai.yaml` 提供 Codex 展示配置。
+`SKILL.md` 是入口，`references/` 包含六份详细规范，`agents/openai.yaml` 提供 Codex 展示配置。
 
 将完整的 shiyan-sql-preference 目录复制到 Codex 的用户 skills 目录（通常为 ~/.codex/skills/），重新加载 skills 后，在 SQL 编辑请求中提及 $shiyan-sql-preference。其他 Agent Skills 兼容环境按各自安装方式使用同一目录。
 
@@ -33,4 +33,4 @@ SQL 示例中的组织专有表名、字段名和调度变量均已替换为合�
 
 ## 版本
 
-0.2.0，2026-11-15。已通过发布包安全扫描和 portable 格式检查；完整 YAML 库、Agent Skills 官方参考校验器及实际 agent 加载未验证，真实数据库执行也未测试。
+0.3.0，2026-12-07。新增常用时间过滤列优先作为分区键的建表规范；本版本尚未重新运行发布包安全扫描或 Agent Skills 官方校验，真实数据库执行也未测试。
