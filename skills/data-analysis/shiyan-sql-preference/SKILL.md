@@ -1,13 +1,13 @@
 ---
 name: shiyan-sql-preference
-description: "统一的 SQL 编写规范，适用于新建表或修改 SQL 代码时使用。规则一：新建表时在 CREATE TABLE 上方插入包含用途、粒度、更新时间、更新频率的标准注释块；规则二：每次修改 SQL 代码前在文件顶部插入 change record 注释（格式：--YYYY-MM-DD: 修改说明 author）；规则三：多 BLOCK SQL 文件使用分层注释（大 BLOCK 用 /* ─── BLOCK N 层名 ───*/ 格式，子 BLOCK 用 --- BLOCK NA: 说明 格式）；规则四：_count/_cnt 等计数字段统一改为 _num；规则五：写入分区表时采用先 DELETE 旧分区再 INSERT 的幂等模式。适用于 Presto SQL 和 Spark SQL。"
+description: "统一的 SQL 编写规范，适用于新建表或修改 SQL 代码时使用。规则一：新建表时在 CREATE TABLE 上方插入包含用途、粒度、更新时间、更新频率的标准注释块；规则二：每次修改 SQL 代码前在文件顶部插入 change record 注释（格式：--YYYY-MM-DD: 修改说明 author）；规则三：多 BLOCK SQL 文件使用分层注释（大 BLOCK 用 /* ─── BLOCK N 层名 ───*/ 格式，子 BLOCK 用 --- BLOCK NA: 说明 格式）；规则四：_count/_cnt 等计数字段统一改为 _num；规则五：写入分区表时采用先 DELETE 旧分区再 INSERT 的幂等模式；规则六：建表时优先将 grass_date/dt 等常用于时间过滤的日期列选为分区键。适用于 Presto SQL 和 Spark SQL。"
 ---
 
 # Shiyan SQL Preference
 
 ## Description
 
-本规范包含五条独立的 SQL 编写规则，适用于 Presto SQL 和 Spark SQL 文件：
+本规范包含六条独立的 SQL 编写规则，适用于 Presto SQL 和 Spark SQL 文件：
 
 1. **新建表头注释规则**：每次新建表时，在 `CREATE TABLE` 语句上方插入标准的元信息注释块（用途、粒度、更新时间、更新频率）。
 2. **变更记录规则**：每次修改 SQL 代码前，在文件顶部插入 change record 注释（格式：`--YYYY-MM-DD: 修改说明 author`）。
@@ -15,6 +15,7 @@ description: "统一的 SQL 编写规范，适用于新建表或修改 SQL 代�
 4. **字段命名统一规则**：凡是表示「数量/计数」含义的字段别名，统一使用 `_num` 后缀；禁止使用 `_count`、`_cnt` 等变体。
 5. **分区写入幂等模式规则**：写入分区目标表时，统一采用「先 DELETE 旧分区再 INSERT」的幂等写法，确保任务可重跑。
 
+6. **时间过滤列分区规则**：新建表时，优先评估 `grass_date`、`dt` 等经常用于时间过滤的日期列作为分区键；结合表粒度、查询模式、数据保留和存储引擎选择合适的日期列，避免盲目叠加多个分区键。
 ## When To Use
 
 - 当需要新建表（SQL 中包含 `CREATE TABLE` 语句）时，使用规则一，在 `CREATE TABLE` 上方插入表头注释块。
@@ -22,7 +23,8 @@ description: "统一的 SQL 编写规范，适用于新建表或修改 SQL 代�
 - 当编写包含 3 个及以上 CTE 的新 SQL 文件，或整理/重构已有 SQL 以提升可读性时，使用规则三，按分层 BLOCK 注释规范补充注释。
 - 当编写或修改 SQL 时，若涉及计数字段命名，使用规则四，自动将 `_count`、`_cnt` 等后缀统一改为 `_num`。
 - 当生成或修改向按天分区的目标表写入数据的 ETL 任务脚本时，使用规则五，确保脚本中包含先 DELETE 旧分区再 INSERT 的幂等写法。
-- 当同一文件同时触发多条规则时，change record 插入文件顶部，表头注释块紧贴 `CREATE TABLE` 上方，BLOCK 注释按逻辑分组插入 CTE 之间，字段命名规则应用于所有 SELECT 别名、CTE 输出字段和建表字段名，分区写入规则应用于 INSERT 语句之前。
+
+- 当新建表时，使用规则六检查 `grass_date`、`dt` 或同类日期列是否经常用于时间过滤；若与表粒度、查询模式及引擎/表格式相符，优先将合适的日期列设为分区键；同一文件同时触发多条规则时，change record 插入文件顶部，表头注释块紧贴 `CREATE TABLE` 上方，BLOCK 注释按逻辑分组插入 CTE 之间，字段命名规则应用于所有 SELECT 别名、CTE 输出字段和建表字段名，分区写入规则应用于 INSERT 语句之前。
 
 ## Instructions
 
@@ -155,7 +157,7 @@ SQL 文件中的逻辑分组使用两级注释格式：**大 BLOCK 注释** 和 
 6. 适用场景：所有按天分区的 ETL 任务，包括 Presto SQL 和 Spark SQL。
 7. 触发时机：每次生成或修改向分区表写入数据的任务脚本时，自动检查是否有 DELETE 前置步骤；若无则提示补充。
 
-详细规范参见 [分区写入幂等模式规范](references/partition-write-idempotency.md)。
+详细规范参见 [分区写入幂等模式规范](references/partition-write-idempotency.md)。另：新建表时，检查 grass_date、dt 等日期列是否经常用于时间过滤；若与表粒度、查询模式和目标存储引擎相符，优先将合适的日期列设为分区键，以减少无关数据扫描；避免盲目增加多个日期分区，也不要擅自修改已有表的分区定义。
 
 ## Constraints
 
@@ -175,7 +177,7 @@ SQL 文件中的逻辑分组使用两级注释格式：**大 BLOCK 注释** 和 
 - 写入按天分区表时，必须先执行 DELETE 旧分区语句，再执行 INSERT。
 - DELETE 的分区过滤条件必须与 INSERT 写入的 partition_date 表达式完全一致。
 - 标准写法：`DELETE FROM <table> WHERE partition_date = DATE '${RUN_DATE}' - INTERVAL '1' DAY;`，然后 INSERT。
-- 五条规则独立触发，互不干扰。
+- 新建表时，应优先考虑将常用于时间过滤的 `grass_date`、`dt` 或类似日期列作为分区键；根据表粒度、查询模式、数据保留及存储引擎/表格式限制选择合适列，避免盲目叠加分区键；不要擅自改变已有表分区定义。六条规则独立触发，互不干扰。
 
 ## Examples
 
