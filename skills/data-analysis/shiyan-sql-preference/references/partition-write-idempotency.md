@@ -1,83 +1,110 @@
-# 分区写入幂等模式规范
+# 已有表更新与分区写入幂等模式规范
 
-## 核心规则
+## 适用场景与共同原则
 
-写入按天分区的目标表时，统一采用「先 DELETE 旧分区再 INSERT」的幂等写法，确保任务可重跑。
+生成、修改或审查首次初始化、已有表日常刷新或一次性重建脚本时，先确认目标表是否存在、操作意图、引擎、连接器/表格式、目标 schema、分区定义和本次范围。日常刷新不使用 `DROP TABLE + CREATE TABLE`，这可能导致任务失败或表短暂不可用。已有表仅在用户明确要求一次性重建，并完成下述影响核对后才考虑删除重建。
 
-## 标准写法
+## 首次初始化：范围由用户明确指定
+
+- 目标表不存在时直接 CREATE TABLE，无需 DROP，并遵循建表头注释规则。
+- 建表和首次加载的数据范围以用户明确指定为准，可以是全部历史、某段时间或其他需求；绝不默认回灌一年，也不把用户指定范围擅自缩为 T-1。范围不明时先确认。
+- 创建分区表时，无论 CTAS 还是先建表后写入，都应按目标引擎、连接器/表格式显式声明分区定义，并核对建成表的元数据，确认分区列、类型和分区方式确实符合设计。输出含日期列、源表有分区，不代表目标表自动建成了分区表。
+- 初始化脚本与后续日常刷新分开；任务重试时重新确认目标表及加载状态，不能直接重复追加导致重复数据，也不能因表已经存在就自动 DROP。
+
+例如，用户明确指定 2026-12-01（含）至 2026-12-10（不含），初始化只加载该范围；若要求全部历史则加载明确要求的全部历史，不能将任一请求改成默认一年。这些日期只用于说明，不是任务默认配置。
+
+## 已有表：一次性重建的边界
+
+只有用户明确要求一次性重建已有表时，才考虑 DROP TABLE + CREATE TABLE。操作前核对：
+
+1. 精确目标表及其当前结构，避免错表操作。
+2. 下游依赖及重建期间的影响。
+3. 表短暂不可用、任务失败和恢复的可用性影响。
+4. 重建后必须保留或重新加载的数据范围，避免遗漏历史数据。
+
+将一次性重建与日常刷新隔离；不得在定时刷新中保留无条件 DROP，也不能把 DELETE 不受支持当作自动删除重建的授权。
+
+## 初始化后的日常刷新与日期选择
+
+日常任务只刷新配置的目标范围，按同一输入和目标范围可重跑。配置应区分初始化范围、日常刷新范围和回补范围。
+
+- 按日分区且业务要求 T-1 时，先依据任务时区计算业务日期，再确认分区字段代表的日期含义及源数据是否到齐。Presto 仅在连接器/表格式支持所需 DELETE 时，对同一 T-1 分区先 DELETE 再 INSERT；Spark 使用明确限定该 T-1 分区的 INSERT OVERWRITE TABLE。
+- T-1 不是固定规则。分区可能代表业务发生日期、入库日期或快照日期，不能仅凭字段名或服务器日期选择目标分区。
+- 对迟到和历史修正数据，结合数据到齐时间评估滚动窗口或显式回补；不能默认只刷新 T-1 就足够。窗口大小和回补范围由业务需求、迟到情况及配置确定，不擅自指定固定天数。
+- 滚动窗口/回补仍需对每个目标分区或范围应用同表同范围刷新、并发协调和失败恢复要求，不得扩大为未授权的整表覆盖。
+
+幂等写入旨在让同一输入与目标范围的重跑得到一致结果，不表示自动具有事务原子性、并发安全或失败恢复能力。不得对 Presto 和 Spark SQL 强制使用相同写法。
+
+## Presto：受支持的 DELETE 后 INSERT
+
+- 仅在连接器/表格式支持本次所需范围的 DELETE 时，对目标分区或数据范围先 DELETE 再 INSERT。不能仅凭引擎名称或历史示例认定支持；有的实现只支持整分区删除，不支持任意行条件。
+- DELETE 与 INSERT 必须操作同一张目标表、同一分区或完全一致的数据范围。对业务范围局部刷新时，两步还要对齐业务 key 等限定条件；不能只比对日期而忽略其他条件。
+- 插入的数据应完整重建被删除的目标范围，不能混入范围外数据。按天刷新时，DELETE 的日期条件与 INSERT 写出的目标分区日期表达式一致；源表过滤条件应确保本次输出范围正确。
+- 连接器/表格式不支持所需 DELETE 或支持情况未确认时，不生成可直接执行的先删后插方案；明确缺口并确认兼容方案；日常刷新不退回 DROP TABLE + CREATE TABLE。
+
+### 非原子性、并发与失败恢复
+
+DELETE 与 INSERT 是两条语句，不能默认视为原子事务。删除后、插入前可能出现空数据窗口；INSERT 失败时，DELETE 可能已经生效。必须按实际连接器/表格式确认事务能力、同表及同范围并发写入的协调方式，以及恢复被删数据和重跑的步骤。若需要原子可见性而当前方案无法满足，应先确认兼容方案。
+
+避免并发任务相互删除或覆盖数据；确认重跑使用的源数据稳定且能完整恢复目标范围。INSERT 失败后不能只重试 INSERT 而忽略前次是否已部分写入，应按已确认的恢复策略处理。
+
+### Presto 示例
+
+以下仅是假设 schema 的日常刷新示例：目标表已存在，列为 `entity_id`、`metric_num`、`partition_date`，分区日期类型为 DATE。只有按已确认时区于 2026-12-10 运行、分区表示业务日期、源数据已到齐且业务要求 T-1 时，2026-12-09 才是本次目标；否则替换成配置的实际范围。它不是初始化范围或固定 T-1 规则。仅在支持相应 DELETE 且并发、恢复策略已确认后采用。
 
 ```sql
--- 先删旧分区，保证重跑幂等
-DELETE FROM <table>
-WHERE partition_date = DATE '${RUN_DATE}' - INTERVAL '1' DAY;
-
--- 再插入当天数据
-INSERT INTO <table>
-...
-```
-
-## 关键要点
-
-### DELETE 必须在 INSERT 之前
-
-- DELETE 语句放在 INSERT 语句之前，两者之间可加注释说明。
-- 先删后插的顺序保证了任务重跑时不会产生重复数据。
-
-### 分区过滤条件必须一致
-
-- DELETE 的分区过滤条件（`WHERE partition_date = ...`）必须与 INSERT 写入的 `partition_date` 表达式**完全一致**。
-- 如果 DELETE 删的是 `DATE '${RUN_DATE}' - INTERVAL '1' DAY`，INSERT 写入的 `partition_date` 也必须是 `DATE '${RUN_DATE}' - INTERVAL '1' DAY`。
-- 避免删错分区或漏删分区。
-
-### 适用场景
-
-- 所有按天分区的 ETL 任务，包括 Presto SQL 和 Spark SQL。
-- 无论是新建任务还是修改已有任务，均需遵守此规范。
-
-## 触发时机
-
-- 每次生成或修改向分区表写入数据的任务脚本时，自动检查是否有 DELETE 前置步骤。
-- 若无 DELETE 前置步骤，提示用户补充。
-- 若有 DELETE 前置步骤，确认 DELETE 与 INSERT 的分区过滤条件一致。
-
-## 检查清单
-
-1. INSERT 语句之前是否存在对应的 DELETE 语句？
-2. DELETE 的 `WHERE` 条件是否与 INSERT 的 `partition_date` 表达式完全一致？
-3. DELETE 和 INSERT 操作的是同一张目标表？
-4. 分区列名称是否正确（通常为 `partition_date`）？
-
-## 完整示例
-
-```sql
--- 先删旧分区，保证重跑幂等
 DELETE FROM example_data.daily_activity_summary
-WHERE partition_date = DATE '${RUN_DATE}' - INTERVAL '1' DAY;
+WHERE partition_date = DATE '2026-12-09';
 
--- 再插入当天数据
 INSERT INTO example_data.daily_activity_summary
-
-WITH entity_info AS (
-    SELECT
-        entity_id
-        ,max_by(name, partition_date)         AS entity_name
-        ,max_by(email, partition_date)        AS entity_label
-    FROM example_data.entity_directory
-    GROUP BY 1
-)
-
-SELECT
-    a.event_id
-    ,a.category_id
-    ...
-    ,DATE '${RUN_DATE}' - INTERVAL '1' DAY AS partition_date
-FROM example_data.activity_events AS a
-WHERE a.partition_date = DATE '${RUN_DATE}' - INTERVAL '1' DAY;
+    (entity_id, metric_num, partition_date)
+SELECT entity_id, metric_num, DATE '2026-12-09'
+FROM example_data.daily_activity_source
+WHERE partition_date = DATE '2026-12-09';
 ```
 
-## 不应做的事
+非分区表的数据范围更新也必须遵循同表、同范围与 DELETE 支持检查；不能因为它不是分区表而省略范围和恢复评估。
 
-- 不要在缺少 DELETE 前置步骤的情况下直接 INSERT 分区数据。
-- 不要让 DELETE 和 INSERT 的分区过滤条件不一致。
-- 不要对非分区表使用此模式（非分区表无分区可删）。
-- 不要在 DELETE 语句中使用与 INSERT 不同的目标表名。
+## Spark SQL：INSERT OVERWRITE TABLE
+
+使用 `INSERT OVERWRITE TABLE` 更新已有表。刷新部分分区时，显式指定目标分区，或使用经过确认的动态分区配置，防止覆盖其他分区或整表。只有预期全量替换时才覆盖整表。源 SELECT 上的 WHERE 限制的是读取与输出数据，不能单独证明目标覆盖范围已受限。
+
+### 静态分区示例
+
+假设目标表按 DATE 类型的 `partition_date` 分区，非分区列依次为 `entity_id`、`metric_num`。与上例相同，日期仅在任务时区、分区语义、数据到齐时间和业务 T-1 要求均已确认时适用，实际采用配置范围。显式覆盖该分区；SELECT 不重复输出已静态指定的分区列。实际类型、列顺序和分区语法应按目标 schema、引擎版本及表格式确认。
+
+```sql
+INSERT OVERWRITE TABLE example_data.daily_activity_summary
+PARTITION (partition_date = DATE '2026-12-09')
+SELECT entity_id, metric_num
+FROM example_data.daily_activity_source
+WHERE partition_date = DATE '2026-12-09';
+```
+
+### 动态分区覆盖
+
+只有确认当前表类型、表格式、运行环境支持且配置实际生效后，才使用动态分区覆盖。对适用的 Spark 数据源表，`spark.sql.sources.partitionOverwriteMode=dynamic` 是一种需要核实的配置示例，不是所有 Hive 表、连接器或表格式的通用开关；还应确认所需动态分区设置及作用范围。
+
+采用动态方案前必须明确：
+
+1. 输出会触及哪些分区，实际覆盖是否仅限预期分区；多列分区要确认所有分区键及列映射。
+2. 空输入、某目标分区未产出行时的行为。动态覆盖通常只刷新有输出的分区，不能默认会清空没有输出的目标分区；若必须清空，应采用经过确认、明确限定范围的方案。
+3. 配置在本次任务的实际会话、表类型及写入路径上是否生效，不能照搬其他任务的配置。
+4. 并发覆盖、写入失败、部分提交后的可见性与恢复方式；不默认 INSERT OVERWRITE 对所有表格式都有相同原子性保证。
+
+### 整表覆盖
+
+只有用户意图明确为全量替换，且已确认输入覆盖完整目标数据范围时，才采用不限定分区的整表 INSERT OVERWRITE TABLE。仅刷新部分日期、部分 case 或部分业务范围时，不可用整表覆盖。非分区表使用覆盖写入意味着可能替换整表，须特别核对刷新意图。
+
+## 审查要点与边界
+
+- 是否区分首次初始化、日常刷新与用户明确要求的一次性重建？
+- 初始化范围是否由用户明确指定，未默认回灌一年？不存在的表是否直接创建且无需 DROP？CTAS/建表写入后的实际分区定义是否核对？
+- 一次性重建是否有用户明确要求，且先核对目标、下游依赖、可用性与保留范围？日常任务是否已隔离重建步骤？
+- 日常是否只刷新配置范围并可重跑？若采用 T-1，是否依据任务时区、分区含义和数据到齐时间确认？迟到/历史修正是否评估滚动窗口或回补？
+- Presto 是否确认连接器/表格式支持所需 DELETE？DELETE 与 INSERT 的目标表及所有范围条件是否一致？
+- Presto 的并发、失败恢复及非原子性是否已说明并确认？
+- Spark SQL 是否使用 INSERT OVERWRITE TABLE？部分刷新是否显式限定分区，或确认动态分区配置确实生效？
+- 是否避免只依赖 SELECT WHERE 判断覆盖范围？整表覆盖是否确实符合全量替换意图？
+- 是否确认空输入、动态覆盖遗漏分区、并发与失败恢复的实际行为？
+- 示例仅说明写法，实际执行前按真实 schema、引擎和任务参数适配；本规范及技能安装不授予执行或发布 SQL 的权限。
