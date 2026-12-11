@@ -1,4 +1,4 @@
 interface:
   display_name: "Shiyan SQL Preference"
-  short_description: "Apply consistent Presto and Spark SQL conventions"
-  default_prompt: "Use $shiyan-sql-preference to review or edit SQL using the six documented conventions."
+  short_description: "Apply SQL conventions and Studio task/API parameters"
+  default_prompt: "Use $shiyan-sql-preference to review or edit SQL using eight conventions, first distinguishing Studio task substitution from typed API parameters."
